@@ -1,13 +1,22 @@
+import { createServerClient } from "@supabase/ssr";
 import { type EmailOtpType } from "@supabase/supabase-js";
 import { NextResponse, type NextRequest } from "next/server";
 
 import { safeInternalPath } from "@/lib/auth-redirect";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { env, normalizedSupabaseUrl } from "@/lib/env";
 
-function resetFailureUrl(origin: string): URL {
-  const url = new URL("/auth/reset", origin);
-  url.searchParams.set("error", "expired");
-  return url;
+type CookieToSet = {
+  name: string;
+  value: string;
+  options?: Parameters<NextResponse["cookies"]["set"]>[2];
+};
+
+function redirectWithCookies(url: URL, cookiesToSet: CookieToSet[]) {
+  const response = NextResponse.redirect(url);
+  for (const cookie of cookiesToSet) {
+    response.cookies.set(cookie.name, cookie.value, cookie.options);
+  }
+  return response;
 }
 
 export async function GET(request: NextRequest) {
@@ -19,30 +28,41 @@ export async function GET(request: NextRequest) {
   const authError =
     requestUrl.searchParams.get("error_description") || requestUrl.searchParams.get("error");
 
-  if (authError) {
-    return NextResponse.redirect(resetFailureUrl(requestUrl.origin));
+  const failureUrl = new URL("/auth/reset", requestUrl.origin);
+  failureUrl.searchParams.set("error", "expired");
+
+  if (authError || (!code && !(tokenHash && type))) {
+    return NextResponse.redirect(failureUrl);
   }
 
-  const supabase = await createSupabaseServerClient();
+  const supabaseUrl = normalizedSupabaseUrl(env.supabaseUrl?.trim());
+  const supabaseKey = env.supabaseAnonKey?.trim();
+  if (!supabaseUrl || !supabaseKey) {
+    return NextResponse.redirect(failureUrl);
+  }
+
+  const cookiesToSet: CookieToSet[] = [];
+  const supabase = createServerClient(supabaseUrl, supabaseKey, {
+    cookies: {
+      getAll() {
+        return request.cookies.getAll();
+      },
+      setAll(cookies) {
+        cookiesToSet.push(...cookies);
+      },
+    },
+  });
 
   if (code) {
     const { error } = await supabase.auth.exchangeCodeForSession(code);
-    if (!error) {
-      return NextResponse.redirect(new URL(next, requestUrl.origin));
-    }
-    return NextResponse.redirect(resetFailureUrl(requestUrl.origin));
+    if (error) return NextResponse.redirect(failureUrl);
+    return redirectWithCookies(new URL(next, requestUrl.origin), cookiesToSet);
   }
 
-  if (tokenHash && type) {
-    const { error } = await supabase.auth.verifyOtp({
-      type,
-      token_hash: tokenHash,
-    });
-    if (!error) {
-      return NextResponse.redirect(new URL(next, requestUrl.origin));
-    }
-    return NextResponse.redirect(resetFailureUrl(requestUrl.origin));
-  }
-
-  return NextResponse.redirect(resetFailureUrl(requestUrl.origin));
+  const { error } = await supabase.auth.verifyOtp({
+    type: type as EmailOtpType,
+    token_hash: tokenHash as string,
+  });
+  if (error) return NextResponse.redirect(failureUrl);
+  return redirectWithCookies(new URL(next, requestUrl.origin), cookiesToSet);
 }

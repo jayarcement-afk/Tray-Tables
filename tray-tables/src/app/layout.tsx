@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import Script from "next/script";
 import "./globals.css";
+import { RecoveryRedirect } from "@/components/auth/recovery-redirect";
 import { DisclaimerBanner } from "@/components/shell/disclaimer-banner";
 
 const geistSans = Geist({
@@ -42,6 +43,7 @@ export default function RootLayout({
         `}
       </Script>
       <body className="min-h-full flex flex-col">
+        <RecoveryRedirect />
         <DisclaimerBanner />
         {children}
       </body>

@@ -35,12 +35,14 @@ When user accepts, insert into `disclaimer_acceptances`.
 
 ## 7) Password reset
 In Supabase, open **Authentication → URL Configuration** and allow these redirect URLs:
-- `https://tray-tables-jayarcement-7762s-projects.vercel.app/auth/callback`
 - `https://tray-tables-jayarcement-7762s-projects.vercel.app/auth/reset`
+- `https://tray-tables-jayarcement-7762s-projects.vercel.app/auth/callback`
+- `http://localhost:3000/auth/reset`
 - `http://localhost:3000/auth/callback`
+- `http://localhost:3001/auth/reset`
 - `http://localhost:3001/auth/callback`
 
-The sign-in page sends the reset email. The link returns through `/auth/callback`, then `/auth/reset`, where the traveler chooses a new password.
+The sign-in page sends the reset email to `/auth/reset`, where the traveler chooses a new password. If Supabase sends the link to the sign-in page or home page instead, the app forwards that recovery link to `/auth/reset`.
 
 The default Supabase email works when the link is opened in the same browser that requested the reset. To let the link work from another device, set the **Reset password** email template link to:
 

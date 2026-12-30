@@ -86,7 +86,7 @@ export function AuthView() {
     setError(null);
     setSentReset(false);
     try {
-      const redirectTo = `${window.location.origin}/auth/callback?next=${encodeURIComponent("/auth/reset")}`;
+      const redirectTo = `${window.location.origin}/auth/reset`;
       const { error: resetError } = await supabase.auth.resetPasswordForEmail(
         trimmedEmail,
         { redirectTo }

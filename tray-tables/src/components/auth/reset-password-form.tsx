@@ -3,10 +3,18 @@
 import { useEffect, useMemo, useState } from "react";
 
 import Link from "next/link";
+import type { EmailOtpType } from "@supabase/supabase-js";
 
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 
 type Status = "checking" | "ready" | "invalid" | "saved";
+
+function hashParams(): URLSearchParams {
+  const hash = window.location.hash.startsWith("#")
+    ? window.location.hash.slice(1)
+    : window.location.hash;
+  return new URLSearchParams(hash);
+}
 
 export function ResetPasswordForm({ linkError }: { linkError: boolean }) {
   const supabase = useMemo(() => createSupabaseBrowserClient(), []);
@@ -25,7 +33,60 @@ export function ResetPasswordForm({ linkError }: { linkError: boolean }) {
     let cancelled = false;
     const client = supabase;
 
-    async function loadSession() {
+    async function establishRecoverySession() {
+      const url = new URL(window.location.href);
+      const hash = hashParams();
+      const tokenHash = url.searchParams.get("token_hash");
+      const type = (url.searchParams.get("type") || hash.get("type")) as EmailOtpType | null;
+      const accessToken = hash.get("access_token");
+      const refreshToken = hash.get("refresh_token");
+
+      if (url.searchParams.has("error") || hash.has("error") || hash.has("error_description")) {
+        if (!cancelled) setStatus("invalid");
+        return;
+      }
+
+      // The browser client may already exchange ?code= during startup.
+      await client.auth.getSession();
+
+      const codeStillPresent = new URL(window.location.href).searchParams.get("code");
+      if (codeStillPresent) {
+        const { error: exchangeError } = await client.auth.exchangeCodeForSession(codeStillPresent);
+        if (exchangeError) {
+          const { data: existing } = await client.auth.getUser();
+          if (!existing.user || existing.user.is_anonymous) {
+            if (!cancelled) setStatus("invalid");
+            return;
+          }
+        } else {
+          const cleaned = new URL(window.location.href);
+          cleaned.searchParams.delete("code");
+          window.history.replaceState({}, "", `${cleaned.pathname}${cleaned.search}`);
+        }
+      } else if (tokenHash && type) {
+        const { error: verifyError } = await client.auth.verifyOtp({
+          token_hash: tokenHash,
+          type,
+        });
+        if (verifyError) {
+          if (!cancelled) setStatus("invalid");
+          return;
+        }
+        url.searchParams.delete("token_hash");
+        url.searchParams.delete("type");
+        window.history.replaceState({}, "", `${url.pathname}${url.search}`);
+      } else if (accessToken && refreshToken) {
+        const { error: sessionError } = await client.auth.setSession({
+          access_token: accessToken,
+          refresh_token: refreshToken,
+        });
+        if (sessionError) {
+          if (!cancelled) setStatus("invalid");
+          return;
+        }
+        window.history.replaceState({}, "", `${url.pathname}${url.search}`);
+      }
+
       const { data } = await client.auth.getUser();
       if (cancelled) return;
       if (!data.user || data.user.is_anonymous) {
@@ -35,14 +96,18 @@ export function ResetPasswordForm({ linkError }: { linkError: boolean }) {
       setStatus("ready");
     }
 
-    void loadSession();
-
     const { data: subscription } = client.auth.onAuthStateChange((event, session) => {
       if (cancelled) return;
-      if (event === "PASSWORD_RECOVERY" && session?.user && !session.user.is_anonymous) {
+      if (
+        (event === "PASSWORD_RECOVERY" || event === "SIGNED_IN") &&
+        session?.user &&
+        !session.user.is_anonymous
+      ) {
         setStatus("ready");
       }
     });
+
+    void establishRecoverySession();
 
     return () => {
       cancelled = true;
@@ -105,7 +170,8 @@ export function ResetPasswordForm({ linkError }: { linkError: boolean }) {
       {status === "invalid" ? (
         <div className="flex flex-col gap-3">
           <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
-            This reset link is invalid or has expired. Request a new one from the sign-in page.
+            This reset link is invalid or has expired. Request a new one from the sign-in page, and
+            open the email in this same browser.
           </div>
           <Link
             href="/auth?email=1"
