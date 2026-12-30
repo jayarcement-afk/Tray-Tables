@@ -11,7 +11,7 @@ import {
   recoveryFailureMessage,
   type RecoveryParts,
 } from "@/lib/recovery-link";
-import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
+import { createRecoveryEmailClient, createSupabaseBrowserClient } from "@/lib/supabase/browser";
 
 async function establishRecoverySession(
   client: SupabaseClient,
@@ -86,6 +86,10 @@ export function PasswordResetPanel({
   initialEmail?: string;
   onCancel?: () => void;
 }) {
+  const pageHref = useRef<string | null>(null);
+  if (typeof window !== "undefined" && pageHref.current === null) {
+    pageHref.current = window.location.href;
+  }
   const supabase = useMemo(() => createSupabaseBrowserClient(), []);
   const pageRecovery = useRef<Promise<string | null> | null>(null);
   const [email, setEmail] = useState(initialEmail);
@@ -113,7 +117,7 @@ export function PasswordResetPanel({
 
   useEffect(() => {
     if (!supabase) return;
-    const pageUrl = new URL(window.location.href);
+    const pageUrl = new URL(pageHref.current || window.location.href);
     const pageHash = new URLSearchParams(
       pageUrl.hash.startsWith("#") ? pageUrl.hash.slice(1) : pageUrl.hash
     );
@@ -125,14 +129,21 @@ export function PasswordResetPanel({
     if (!hasRecoveryMaterial(pageParts)) {
       if (pageError === "expired" || pageError === "otp_expired") {
         setError(
-          "That reset link no longer works. Opening the email link uses it up, and a newer reset email replaces the previous link. Request a new email, then paste the link here without opening it."
+          "That reset link no longer works. A newer reset email replaces the previous link, and a link can only be used once. Request a new email, then open that email and tap the new link."
         );
       }
       return;
     }
 
     if (!pageRecovery.current) {
-      pageRecovery.current = establishRecoverySession(supabase, pageParts);
+      pageRecovery.current = supabase.auth.getSession().then(async ({ data }) => {
+        const liveParts = partsFromUrl(new URL(window.location.href));
+        if (!hasRecoveryMaterial(liveParts) && data.session) return null;
+        return establishRecoverySession(
+          supabase,
+          hasRecoveryMaterial(liveParts) ? liveParts : pageParts
+        );
+      });
     }
     let cancelled = false;
     setBusy(true);
@@ -163,12 +174,14 @@ export function PasswordResetPanel({
     setError(null);
     setNotice(null);
     try {
-      const { error: resetError } = await supabase.auth.resetPasswordForEmail(trimmed, {
+      const mailer = createRecoveryEmailClient();
+      if (!mailer) throw new Error("Password reset is not configured.");
+      const { error: resetError } = await mailer.auth.resetPasswordForEmail(trimmed, {
         redirectTo: `${window.location.origin}/auth/reset`,
       });
       if (resetError) throw resetError;
       setNotice(
-        "If that account exists, a reset email is on the way. Copy the link and paste it below. Leave the link unopened, because opening it uses it up."
+        "If that account exists, a reset email is on the way. Open the email and tap the link. You can also press and hold the link, copy it, and paste it below."
       );
     } catch (err) {
       const described = describeAuthError(err);
@@ -196,7 +209,7 @@ export function PasswordResetPanel({
     try {
       if (!sessionReady) {
         const fromField = partsFromInput(link, window.location.origin);
-        const fromPage = partsFromUrl(new URL(window.location.href));
+        const fromPage = partsFromUrl(new URL(pageHref.current || window.location.href));
         const attempts: RecoveryParts[] = [];
         if (hasRecoveryMaterial(fromField) && fromField) attempts.push(fromField);
         if (hasRecoveryMaterial(fromPage) && !sameRecoveryMaterial(fromField, fromPage)) {
@@ -249,7 +262,7 @@ export function PasswordResetPanel({
         <p className="mt-1 text-sm text-zinc-600">
           {sessionReady
             ? "Choose a new password for your account."
-            : "Paste the link from the reset email, then choose a new password. Leave the email link unopened, because opening it uses it up."}
+            : "Open the reset email and tap the link. You can also press and hold the link, copy it, and paste it here."}
         </p>
       </div>
 

@@ -50,11 +50,14 @@ export function hasRecoveryMaterial(parts: RecoveryParts | null): boolean {
 }
 
 function decodePaste(raw: string): string {
-  return raw
+  const decoded = raw
     .replace(/&amp;/gi, "&")
     .replace(/&#38;/g, "&")
     .replace(/&quot;/gi, '"')
     .trim();
+  // Phone mail apps often wrap a copied link across lines.
+  if (/https?:\/\//i.test(decoded)) return decoded.replace(/\s+/g, "");
+  return decoded;
 }
 
 function unwrapRedirect(url: URL): URL {
@@ -141,10 +144,10 @@ export function recoveryFailureMessage(message: string, code = ""): string {
     lowered.includes("expired") ||
     lowered.includes("invalid")
   ) {
-    return "That reset link no longer works. Opening the email link uses it up, and a newer reset email replaces the previous link. Request a new email, then paste the link here without opening it.";
+    return "That reset link no longer works. A newer reset email replaces the previous link, and a link can only be used once. Request a new email, then open that email and tap the new link.";
   }
   if (lowered.includes("code verifier") || lowered.includes("pkce")) {
-    return "This link was opened in a different browser than the one that requested the reset. Request a new email and paste the link here without opening it.";
+    return "This link was opened in a different browser than the one that requested the reset. Request a new email, then tap the link in that email.";
   }
   return message;
 }
