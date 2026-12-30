@@ -77,15 +77,19 @@ export function AuthView() {
   async function handleResetPassword() {
     if (!supabase) return;
     if (isRateLimited) return;
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !trimmedEmail.includes("@")) {
+      setError("Enter the email for your account, then choose Forgot password.");
+      return;
+    }
     setBusy(true);
     setError(null);
     setSentReset(false);
     try {
+      const redirectTo = `${window.location.origin}/auth/callback?next=${encodeURIComponent("/auth/reset")}`;
       const { error: resetError } = await supabase.auth.resetPasswordForEmail(
-        email,
-        {
-          redirectTo: `${window.location.origin}/auth/reset`,
-        }
+        trimmedEmail,
+        { redirectTo }
       );
       if (resetError) throw resetError;
       setSentReset(true);
@@ -226,7 +230,8 @@ export function AuthView() {
 
         {sentReset ? (
           <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">
-            Password reset email sent.
+            If an account exists for that email, a reset link is on its way. Open it in this browser
+            to choose a new password.
           </div>
         ) : null}
 
