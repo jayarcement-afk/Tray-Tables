@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 
+import { PasswordResetPanel } from "@/components/auth/password-reset-panel";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 
 type Mode = "sign_in" | "sign_up";
@@ -25,11 +26,24 @@ export function AuthView() {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [sentReset, setSentReset] = useState(false);
   const [rateLimitedUntil, setRateLimitedUntil] = useState<number | null>(null);
   const [useEmailForm, setUseEmailForm] = useState(emailModeRequested);
+  const [showReset, setShowReset] = useState(false);
 
   const isRateLimited = rateLimitedUntil !== null && Date.now() < rateLimitedUntil;
+
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const hash = new URLSearchParams(url.hash.startsWith("#") ? url.hash.slice(1) : url.hash);
+    if (
+      url.searchParams.has("code") ||
+      url.searchParams.has("token") ||
+      url.searchParams.has("token_hash") ||
+      hash.get("type") === "recovery"
+    ) {
+      setShowReset(true);
+    }
+  }, []);
 
   useEffect(() => {
     if (rateLimitedUntil === null) return;
@@ -92,7 +106,6 @@ export function AuthView() {
     if (isRateLimited) return;
     setBusy(true);
     setError(null);
-    setSentReset(false);
 
     try {
       if (mode === "sign_up") {
@@ -117,40 +130,10 @@ export function AuthView() {
     }
   }
 
-  async function handleResetPassword() {
-    if (!supabase) return;
-    if (isRateLimited) {
-      setError("Please wait for the timer to finish before requesting another email.");
-      return;
-    }
-    const trimmedEmail = email.trim();
-    if (!trimmedEmail || !trimmedEmail.includes("@")) {
-      setError("Enter the email for your account, then choose Forgot password.");
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    setSentReset(false);
-    try {
-      const redirectTo = `${window.location.origin}/auth/reset`;
-      const { error: resetError } = await supabase.auth.resetPasswordForEmail(
-        trimmedEmail,
-        { redirectTo }
-      );
-      if (resetError) throw resetError;
-      setSentReset(true);
-    } catch (err) {
-      handleAuthError(err);
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function handleContinueAsGuest() {
     if (!supabase || busy || isRateLimited) return;
     setBusy(true);
     setError(null);
-    setSentReset(false);
     try {
       const { error: anonError } = await supabase.auth.signInAnonymously();
       if (anonError) throw anonError;
@@ -166,6 +149,10 @@ export function AuthView() {
     } finally {
       setBusy(false);
     }
+  }
+
+  if (showReset) {
+    return <PasswordResetPanel initialEmail={email} onCancel={() => setShowReset(false)} />;
   }
 
   if (!supabase) {
@@ -274,13 +261,6 @@ export function AuthView() {
           </div>
         ) : null}
 
-        {sentReset ? (
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">
-            If an account exists for that email, a reset link is on its way. Open it in this browser
-            to choose a new password.
-          </div>
-        ) : null}
-
         <button
           className="mt-2 h-11 rounded-xl bg-zinc-900 px-4 font-medium text-white hover:bg-zinc-800 disabled:opacity-60"
           disabled={busy || isRateLimited}
@@ -302,8 +282,8 @@ export function AuthView() {
           <button
             type="button"
             className="underline underline-offset-2"
-            disabled={busy || !email || isRateLimited}
-            onClick={handleResetPassword}
+            disabled={busy}
+            onClick={() => setShowReset(true)}
           >
             Forgot password?
           </button>
