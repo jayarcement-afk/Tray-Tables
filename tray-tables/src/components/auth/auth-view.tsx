@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -31,15 +31,58 @@ export function AuthView() {
 
   const isRateLimited = rateLimitedUntil !== null && Date.now() < rateLimitedUntil;
 
+  useEffect(() => {
+    if (rateLimitedUntil === null) return;
+    const remaining = rateLimitedUntil - Date.now();
+    if (remaining <= 0) {
+      setRateLimitedUntil(null);
+      setError(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setRateLimitedUntil(null);
+      setError(null);
+    }, remaining);
+    return () => window.clearTimeout(timer);
+  }, [rateLimitedUntil]);
+
   function handleAuthError(err: unknown) {
     const message = err instanceof Error ? err.message : "Something went wrong.";
     const lowered = message.toLowerCase();
-    if (lowered.includes("rate limit")) {
-      // Avoid hammering provider limits with repeated signup/reset attempts.
-      setRateLimitedUntil(Date.now() + 60_000);
-      setError("Too many email attempts. Please wait about 1 minute, then try again.");
+    const code =
+      typeof err === "object" && err && "code" in err ? String(err.code ?? "") : "";
+    const secondsMatch = lowered.match(/after (\d+) seconds?/);
+
+    // Per-user cooldown. Supabase includes the seconds still left in this message.
+    if (secondsMatch) {
+      const seconds = Number(secondsMatch[1]);
+      setRateLimitedUntil(Date.now() + (seconds + 1) * 1000);
+      setError(`Please wait ${seconds} seconds before requesting another email.`);
       return;
     }
+
+    // Project email cap. The built-in Supabase mailer allows 2 emails per hour,
+    // so waiting one minute does not clear this.
+    if (code === "over_email_send_rate_limit" || lowered.includes("email rate limit exceeded")) {
+      setError(
+        "No new email was sent. This project has reached its email limit. The built-in Supabase mailer allows 2 emails per hour. Check spam for a message that already arrived, then try again later or set up custom SMTP in Supabase."
+      );
+      return;
+    }
+
+    if (lowered.includes("rate limit") || code === "over_request_rate_limit") {
+      setRateLimitedUntil(Date.now() + 60_000);
+      setError("Too many attempts. Please wait about 1 minute, then try again.");
+      return;
+    }
+
+    if (code === "email_address_not_authorized" || lowered.includes("not authorized")) {
+      setError(
+        "Supabase did not send the email. The built-in mailer only delivers to addresses on the Supabase project team until custom SMTP is set up."
+      );
+      return;
+    }
+
     setError(message);
   }
 
@@ -76,7 +119,10 @@ export function AuthView() {
 
   async function handleResetPassword() {
     if (!supabase) return;
-    if (isRateLimited) return;
+    if (isRateLimited) {
+      setError("Please wait for the timer to finish before requesting another email.");
+      return;
+    }
     const trimmedEmail = email.trim();
     if (!trimmedEmail || !trimmedEmail.includes("@")) {
       setError("Enter the email for your account, then choose Forgot password.");
@@ -256,7 +302,7 @@ export function AuthView() {
           <button
             type="button"
             className="underline underline-offset-2"
-            disabled={busy || !email}
+            disabled={busy || !email || isRateLimited}
             onClick={handleResetPassword}
           >
             Forgot password?
