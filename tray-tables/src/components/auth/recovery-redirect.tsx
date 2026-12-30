@@ -12,8 +12,10 @@ function recoveryTarget(url: URL): string | null {
   const recoveryHash = hash.get("type") === "recovery" && hash.has("access_token");
   const recoveryToken = url.searchParams.has("token_hash") && type === "recovery";
   const recoveryCode = url.searchParams.has("code");
+  const recoveryError =
+    hash.get("error_code") === "otp_expired" || url.searchParams.get("error_code") === "otp_expired";
 
-  if (!recoveryHash && !recoveryToken && !recoveryCode) return null;
+  if (!recoveryHash && !recoveryToken && !recoveryCode && !recoveryError) return null;
 
   const next = new URL("/auth/reset", url.origin);
   url.searchParams.forEach((value, key) => {

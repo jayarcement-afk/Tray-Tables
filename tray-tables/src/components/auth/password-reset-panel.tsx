@@ -1,73 +1,33 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
-import type { EmailOtpType, SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@supabase/supabase-js";
 
+import {
+  hasRecoveryMaterial,
+  partsFromInput,
+  partsFromUrl,
+  recoveryFailureMessage,
+  type RecoveryParts,
+} from "@/lib/recovery-link";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
-
-type RecoveryParts = {
-  tokenHash: string | null;
-  code: string | null;
-  accessToken: string | null;
-  refreshToken: string | null;
-  type: EmailOtpType;
-};
-
-function hashOf(url: URL): URLSearchParams {
-  return new URLSearchParams(url.hash.startsWith("#") ? url.hash.slice(1) : url.hash);
-}
-
-function partsFromUrl(url: URL): RecoveryParts {
-  const hash = hashOf(url);
-  const type = (url.searchParams.get("type") || hash.get("type") || "recovery") as EmailOtpType;
-  return {
-    tokenHash: url.searchParams.get("token_hash") || url.searchParams.get("token"),
-    code: url.searchParams.get("code"),
-    accessToken: hash.get("access_token"),
-    refreshToken: hash.get("refresh_token"),
-    type,
-  };
-}
-
-function partsFromInput(raw: string): RecoveryParts | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  try {
-    return partsFromUrl(new URL(trimmed));
-  } catch {
-    try {
-      return partsFromUrl(new URL(trimmed, window.location.origin));
-    } catch {
-      return {
-        tokenHash: trimmed,
-        code: null,
-        accessToken: null,
-        refreshToken: null,
-        type: "recovery",
-      };
-    }
-  }
-}
-
-function hasRecoveryMaterial(parts: RecoveryParts | null): boolean {
-  if (!parts) return false;
-  return Boolean(parts.tokenHash || parts.code || (parts.accessToken && parts.refreshToken));
-}
 
 async function establishRecoverySession(
   client: SupabaseClient,
   parts: RecoveryParts
 ): Promise<string | null> {
-  if (parts.code) {
-    const { error } = await client.auth.exchangeCodeForSession(parts.code);
-    return error ? error.message : null;
-  }
+  // Email links carry a token hash. Verify that before a PKCE code, which only
+  // works in the browser that requested the reset.
   if (parts.tokenHash) {
     const { error } = await client.auth.verifyOtp({
       token_hash: parts.tokenHash,
       type: parts.type || "recovery",
     });
+    return error ? error.message : null;
+  }
+  if (parts.code) {
+    const { error } = await client.auth.exchangeCodeForSession(parts.code);
     return error ? error.message : null;
   }
   if (parts.accessToken && parts.refreshToken) {
@@ -78,6 +38,16 @@ async function establishRecoverySession(
     return error ? error.message : null;
   }
   return "Paste the reset link from the email.";
+}
+
+function sameRecoveryMaterial(left: RecoveryParts | null, right: RecoveryParts | null): boolean {
+  if (!left || !right) return false;
+  return (
+    left.tokenHash === right.tokenHash &&
+    left.code === right.code &&
+    left.accessToken === right.accessToken &&
+    left.refreshToken === right.refreshToken
+  );
 }
 
 function describeAuthError(err: unknown): { message: string; waitMs: number | null } {
@@ -117,6 +87,7 @@ export function PasswordResetPanel({
   onCancel?: () => void;
 }) {
   const supabase = useMemo(() => createSupabaseBrowserClient(), []);
+  const pageRecovery = useRef<Promise<string | null> | null>(null);
   const [email, setEmail] = useState(initialEmail);
   const [link, setLink] = useState("");
   const [password, setPassword] = useState("");
@@ -124,6 +95,7 @@ export function PasswordResetPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [sessionReady, setSessionReady] = useState(false);
   const [rateLimitedUntil, setRateLimitedUntil] = useState<number | null>(null);
 
   const isRateLimited = rateLimitedUntil !== null && Date.now() < rateLimitedUntil;
@@ -138,6 +110,47 @@ export function PasswordResetPanel({
     const timer = window.setTimeout(() => setRateLimitedUntil(null), remaining);
     return () => window.clearTimeout(timer);
   }, [rateLimitedUntil]);
+
+  useEffect(() => {
+    if (!supabase) return;
+    const pageUrl = new URL(window.location.href);
+    const pageHash = new URLSearchParams(
+      pageUrl.hash.startsWith("#") ? pageUrl.hash.slice(1) : pageUrl.hash
+    );
+    const pageParts = partsFromUrl(pageUrl);
+    const pageError =
+      pageUrl.searchParams.get("error") ||
+      pageUrl.searchParams.get("error_code") ||
+      pageHash.get("error_code");
+    if (!hasRecoveryMaterial(pageParts)) {
+      if (pageError === "expired" || pageError === "otp_expired") {
+        setError(
+          "That reset link no longer works. Opening the email link uses it up, and a newer reset email replaces the previous link. Request a new email, then paste the link here without opening it."
+        );
+      }
+      return;
+    }
+
+    if (!pageRecovery.current) {
+      pageRecovery.current = establishRecoverySession(supabase, pageParts);
+    }
+    let cancelled = false;
+    setBusy(true);
+    void pageRecovery.current.then((sessionError) => {
+      if (cancelled) return;
+      setBusy(false);
+      if (sessionError) {
+        setError(recoveryFailureMessage(sessionError));
+        return;
+      }
+      setSessionReady(true);
+      setNotice("Reset link accepted. Choose a new password.");
+      window.history.replaceState({}, "", "/auth/reset");
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [supabase]);
 
   async function sendEmail() {
     if (!supabase || busy || isRateLimited) return;
@@ -155,7 +168,7 @@ export function PasswordResetPanel({
       });
       if (resetError) throw resetError;
       setNotice(
-        "If that account exists, a reset email is on the way. Copy the link from the email and paste it below. You can set the new password on this page."
+        "If that account exists, a reset email is on the way. Copy the link and paste it below. Leave the link unopened, because opening it uses it up."
       );
     } catch (err) {
       const described = describeAuthError(err);
@@ -179,28 +192,38 @@ export function PasswordResetPanel({
       return;
     }
 
-    const fromField = partsFromInput(link);
-    const fromPage = partsFromUrl(new URL(window.location.href));
-    const parts = hasRecoveryMaterial(fromField) ? fromField : fromPage;
-    if (!parts || !hasRecoveryMaterial(parts)) {
-      setError("Paste the reset link from the email, then save the new password.");
-      return;
-    }
-
     setBusy(true);
     try {
-      const sessionError = await establishRecoverySession(supabase, parts);
-      if (sessionError) {
-        const lowered = sessionError.toLowerCase();
-        if (lowered.includes("expired") || lowered.includes("invalid")) {
-          setError(
-            "That reset link was already used or has expired. If you still have the original email, paste the link without opening it. Otherwise request another email after the hourly limit clears."
-          );
-        } else {
-          setError(sessionError);
+      if (!sessionReady) {
+        const fromField = partsFromInput(link, window.location.origin);
+        const fromPage = partsFromUrl(new URL(window.location.href));
+        const attempts: RecoveryParts[] = [];
+        if (hasRecoveryMaterial(fromField) && fromField) attempts.push(fromField);
+        if (hasRecoveryMaterial(fromPage) && !sameRecoveryMaterial(fromField, fromPage)) {
+          attempts.push(fromPage);
         }
-        return;
+        if (!attempts.length) {
+          setError("Paste the full reset link from the email, then save the new password.");
+          return;
+        }
+
+        let lastError: string | null = null;
+        let accepted = false;
+        for (const parts of attempts) {
+          const sessionError = await establishRecoverySession(supabase, parts);
+          if (!sessionError) {
+            accepted = true;
+            break;
+          }
+          lastError = sessionError;
+        }
+        if (!accepted) {
+          setError(recoveryFailureMessage(lastError || "Could not use that reset link."));
+          return;
+        }
+        setSessionReady(true);
       }
+
       const { error: updateError } = await supabase.auth.updateUser({ password });
       if (updateError) throw updateError;
       window.location.href = "/trips";
@@ -224,42 +247,49 @@ export function PasswordResetPanel({
       <div className="mb-6">
         <h1 className="text-2xl font-bold uppercase tracking-wide">TRAY TABLES</h1>
         <p className="mt-1 text-sm text-zinc-600">
-          Set a new password here. If the email link brings you back to sign-in, paste that link
-          into the box below instead of following it.
+          {sessionReady
+            ? "Choose a new password for your account."
+            : "Paste the link from the reset email, then choose a new password. Leave the email link unopened, because opening it uses it up."}
         </p>
       </div>
 
       <div className="flex flex-col gap-3">
-        <label className="flex flex-col gap-1">
-          <span className="text-sm font-medium">Email</span>
-          <input
-            className="h-11 rounded-xl border border-zinc-200 px-3 outline-none focus:border-zinc-400"
-            value={email}
-            onChange={(event) => setEmail(event.target.value)}
-            type="email"
-            autoComplete="email"
-          />
-        </label>
-        <button
-          type="button"
-          className="h-11 rounded-xl border border-zinc-300 px-4 font-medium text-zinc-900 hover:bg-zinc-50 disabled:opacity-60"
-          disabled={busy || isRateLimited}
-          onClick={() => void sendEmail()}
-        >
-          Email me a reset link
-        </button>
+        {sessionReady ? null : (
+          <>
+            <label className="flex flex-col gap-1">
+              <span className="text-sm font-medium">Email</span>
+              <input
+                className="h-11 rounded-xl border border-zinc-200 px-3 outline-none focus:border-zinc-400"
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                type="email"
+                autoComplete="email"
+              />
+            </label>
+            <button
+              type="button"
+              className="h-11 rounded-xl border border-zinc-300 px-4 font-medium text-zinc-900 hover:bg-zinc-50 disabled:opacity-60"
+              disabled={busy || isRateLimited}
+              onClick={() => void sendEmail()}
+            >
+              Email me a reset link
+            </button>
+          </>
+        )}
 
         <form className="flex flex-col gap-3" onSubmit={savePassword}>
-          <label className="flex flex-col gap-1">
-            <span className="text-sm font-medium">Reset link from the email</span>
-            <textarea
-              className="min-h-24 rounded-xl border border-zinc-200 px-3 py-2 outline-none focus:border-zinc-400"
-              value={link}
-              onChange={(event) => setLink(event.target.value)}
-              placeholder="Paste the link here"
-              autoComplete="off"
-            />
-          </label>
+          {sessionReady ? null : (
+            <label className="flex flex-col gap-1">
+              <span className="text-sm font-medium">Reset link from the email</span>
+              <textarea
+                className="min-h-24 rounded-xl border border-zinc-200 px-3 py-2 outline-none focus:border-zinc-400"
+                value={link}
+                onChange={(event) => setLink(event.target.value)}
+                placeholder="Paste the link here"
+                autoComplete="off"
+              />
+            </label>
+          )}
           <label className="flex flex-col gap-1">
             <span className="text-sm font-medium">New password</span>
             <input
