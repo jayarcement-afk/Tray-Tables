@@ -49,93 +49,6 @@ export function hasRecoveryMaterial(parts: RecoveryParts | null): boolean {
   return Boolean(parts.tokenHash || parts.code || (parts.accessToken && parts.refreshToken));
 }
 
-function decodePaste(raw: string): string {
-  const decoded = raw
-    .replace(/&amp;/gi, "&")
-    .replace(/&#38;/g, "&")
-    .replace(/&quot;/gi, '"')
-    .trim();
-  // Phone mail apps often wrap a copied link across lines.
-  if (/https?:\/\//i.test(decoded)) return decoded.replace(/\s+/g, "");
-  return decoded;
-}
-
-function unwrapRedirect(url: URL): URL {
-  const host = url.hostname.toLowerCase();
-  const nested =
-    host === "google.com" || host.endsWith(".google.com")
-      ? url.searchParams.get("q") || url.searchParams.get("url")
-      : host.includes("safelinks.protection.outlook.com")
-        ? url.searchParams.get("url")
-        : null;
-  if (!nested) return url;
-  try {
-    return unwrapRedirect(new URL(nested));
-  } catch {
-    return url;
-  }
-}
-
-function paramFromText(text: string, name: string): string | null {
-  const match = text.match(new RegExp(`[?&#]${name}=([^&#\\s<>"']+)`, "i"));
-  if (!match?.[1]) return null;
-  try {
-    return cleanParam(decodeURIComponent(match[1]));
-  } catch {
-    return cleanParam(match[1]);
-  }
-}
-
-function partsFromText(text: string): RecoveryParts {
-  return {
-    tokenHash: paramFromText(text, "token_hash") || paramFromText(text, "token"),
-    code: paramFromText(text, "code"),
-    accessToken: paramFromText(text, "access_token"),
-    refreshToken: paramFromText(text, "refresh_token"),
-    type: normalizeOtpType(paramFromText(text, "type")),
-  };
-}
-
-export function partsFromInput(raw: string, origin = "https://tray.example"): RecoveryParts | null {
-  const decoded = decodePaste(raw);
-  if (!decoded) return null;
-
-  const urlMatches = decoded.match(/https?:\/\/[^\s<>"']+/gi) ?? [];
-  for (const match of urlMatches) {
-    const cleaned = match.replace(/[),.;\]]+$/g, "");
-    try {
-      const parts = partsFromUrl(unwrapRedirect(new URL(cleaned)));
-      if (hasRecoveryMaterial(parts)) return parts;
-    } catch {
-      // Try the next URL in the pasted text.
-    }
-  }
-
-  if (decoded.startsWith("/") || decoded.startsWith("#")) {
-    try {
-      const parts = partsFromUrl(new URL(decoded, origin));
-      if (hasRecoveryMaterial(parts)) return parts;
-    } catch {
-      // Fall through to a text scan.
-    }
-  }
-
-  const scanned = partsFromText(decoded);
-  if (hasRecoveryMaterial(scanned)) return scanned;
-
-  if (!/\s/.test(decoded) && /^(pkce_)?[A-Za-z0-9_-]{20,}$/.test(decoded)) {
-    return {
-      tokenHash: decoded,
-      code: null,
-      accessToken: null,
-      refreshToken: null,
-      type: "recovery",
-    };
-  }
-
-  return null;
-}
-
 export function recoveryFailureMessage(message: string, code = ""): string {
   const lowered = message.toLowerCase();
   if (
@@ -144,10 +57,10 @@ export function recoveryFailureMessage(message: string, code = ""): string {
     lowered.includes("expired") ||
     lowered.includes("invalid")
   ) {
-    return "That reset link no longer works. A newer reset email replaces the previous link, and a link can only be used once. Request a new email, then open that email and tap the new link.";
+    return "That reset link no longer works. Request a new email, then tap the link in that message.";
   }
   if (lowered.includes("code verifier") || lowered.includes("pkce")) {
-    return "This link was opened in a different browser than the one that requested the reset. Request a new email, then tap the link in that email.";
+    return "This reset link could not be finished in this browser. Request a new email, then tap the link in that message.";
   }
   return message;
 }

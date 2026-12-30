@@ -42,7 +42,7 @@ In Supabase, open **Authentication → URL Configuration** and allow these redir
 - `http://localhost:3001/auth/reset`
 - `http://localhost:3001/auth/callback`
 
-The sign-in page sends the reset email to `/auth/reset`, where the traveler chooses a new password. If Supabase sends the link to the sign-in page or home page instead, the app forwards that recovery link to `/auth/reset`. The traveler can open the email and tap the link, or press and hold the link, copy it, and paste it on `/auth/reset`. A newer reset email replaces the previous link.
+The sign-in page sends the reset email to `/auth/reset`. The traveler opens that email and taps the link, which opens the new-password form. If Supabase sends the link to the sign-in page or home page instead, the app forwards that recovery link to `/auth/reset`. A newer reset email replaces the previous link.
 
 Supabase’s built-in mailer sends only 2 emails per hour for the whole project, and it delivers only to addresses on the project team until custom SMTP is configured. A reset request that hits that cap returns “email rate limit exceeded” and does not send another message. Waiting one minute does not clear the hourly cap.
 

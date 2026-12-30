@@ -9,7 +9,10 @@ function recoveryTarget(url: URL): string | null {
 
   const hash = new URLSearchParams(url.hash.startsWith("#") ? url.hash.slice(1) : url.hash);
   const type = url.searchParams.get("type") || hash.get("type");
-  const recoveryHash = hash.get("type") === "recovery" && hash.has("access_token");
+  const recoveryHash =
+    hash.has("access_token") &&
+    hash.has("refresh_token") &&
+    (hash.get("type") === "recovery" || !hash.get("type"));
   const recoveryToken = url.searchParams.has("token_hash") && type === "recovery";
   const recoveryCode = url.searchParams.has("code");
   const recoveryError =

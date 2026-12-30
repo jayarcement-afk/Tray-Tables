@@ -6,7 +6,6 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import {
   hasRecoveryMaterial,
-  partsFromInput,
   partsFromUrl,
   recoveryFailureMessage,
   type RecoveryParts,
@@ -17,8 +16,13 @@ async function establishRecoverySession(
   client: SupabaseClient,
   parts: RecoveryParts
 ): Promise<string | null> {
-  // Email links carry a token hash. Verify that before a PKCE code, which only
-  // works in the browser that requested the reset.
+  if (parts.accessToken && parts.refreshToken) {
+    const { error } = await client.auth.setSession({
+      access_token: parts.accessToken,
+      refresh_token: parts.refreshToken,
+    });
+    return error ? error.message : null;
+  }
   if (parts.tokenHash) {
     const { error } = await client.auth.verifyOtp({
       token_hash: parts.tokenHash,
@@ -30,24 +34,7 @@ async function establishRecoverySession(
     const { error } = await client.auth.exchangeCodeForSession(parts.code);
     return error ? error.message : null;
   }
-  if (parts.accessToken && parts.refreshToken) {
-    const { error } = await client.auth.setSession({
-      access_token: parts.accessToken,
-      refresh_token: parts.refreshToken,
-    });
-    return error ? error.message : null;
-  }
-  return "Paste the reset link from the email.";
-}
-
-function sameRecoveryMaterial(left: RecoveryParts | null, right: RecoveryParts | null): boolean {
-  if (!left || !right) return false;
-  return (
-    left.tokenHash === right.tokenHash &&
-    left.code === right.code &&
-    left.accessToken === right.accessToken &&
-    left.refreshToken === right.refreshToken
-  );
+  return "This reset link is incomplete. Request a new email and tap the link in that message.";
 }
 
 function describeAuthError(err: unknown): { message: string; waitMs: number | null } {
@@ -65,7 +52,7 @@ function describeAuthError(err: unknown): { message: string; waitMs: number | nu
   if (code === "over_email_send_rate_limit" || lowered.includes("email rate limit exceeded")) {
     return {
       message:
-        "No new email was sent. Supabase allows 2 reset emails per hour on the built-in mailer. If you already have a reset email, paste that link below instead of requesting another one.",
+        "No new email was sent. Supabase allows 2 reset emails per hour on the built-in mailer. Open the newest reset email you already received and tap its link.",
       waitMs: null,
     };
   }
@@ -93,10 +80,10 @@ export function PasswordResetPanel({
   const supabase = useMemo(() => createSupabaseBrowserClient(), []);
   const pageRecovery = useRef<Promise<string | null> | null>(null);
   const [email, setEmail] = useState(initialEmail);
-  const [link, setLink] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
+  const [checkingLink, setCheckingLink] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [sessionReady, setSessionReady] = useState(false);
@@ -129,7 +116,7 @@ export function PasswordResetPanel({
     if (!hasRecoveryMaterial(pageParts)) {
       if (pageError === "expired" || pageError === "otp_expired") {
         setError(
-          "That reset link no longer works. A newer reset email replaces the previous link, and a link can only be used once. Request a new email, then open that email and tap the new link."
+          "That reset link no longer works. Request a new email, then tap the link in that message."
         );
       }
       return;
@@ -146,10 +133,12 @@ export function PasswordResetPanel({
       });
     }
     let cancelled = false;
+    setCheckingLink(true);
     setBusy(true);
     void pageRecovery.current.then((sessionError) => {
       if (cancelled) return;
       setBusy(false);
+      setCheckingLink(false);
       if (sessionError) {
         setError(recoveryFailureMessage(sessionError));
         return;
@@ -180,9 +169,7 @@ export function PasswordResetPanel({
         redirectTo: `${window.location.origin}/auth/reset`,
       });
       if (resetError) throw resetError;
-      setNotice(
-        "If that account exists, a reset email is on the way. Open the email and tap the link. You can also press and hold the link, copy it, and paste it below."
-      );
+      setNotice("If that account exists, a reset email is on the way. Open it and tap the link to choose a new password.");
     } catch (err) {
       const described = describeAuthError(err);
       if (described.waitMs) setRateLimitedUntil(Date.now() + described.waitMs);
@@ -196,6 +183,10 @@ export function PasswordResetPanel({
     event.preventDefault();
     if (!supabase || busy) return;
     setError(null);
+    if (!sessionReady) {
+      setError("Open the reset email and tap the link before saving a new password.");
+      return;
+    }
     if (password.length < 8) {
       setError("Use at least 8 characters.");
       return;
@@ -207,36 +198,6 @@ export function PasswordResetPanel({
 
     setBusy(true);
     try {
-      if (!sessionReady) {
-        const fromField = partsFromInput(link, window.location.origin);
-        const fromPage = partsFromUrl(new URL(pageHref.current || window.location.href));
-        const attempts: RecoveryParts[] = [];
-        if (hasRecoveryMaterial(fromField) && fromField) attempts.push(fromField);
-        if (hasRecoveryMaterial(fromPage) && !sameRecoveryMaterial(fromField, fromPage)) {
-          attempts.push(fromPage);
-        }
-        if (!attempts.length) {
-          setError("Paste the full reset link from the email, then save the new password.");
-          return;
-        }
-
-        let lastError: string | null = null;
-        let accepted = false;
-        for (const parts of attempts) {
-          const sessionError = await establishRecoverySession(supabase, parts);
-          if (!sessionError) {
-            accepted = true;
-            break;
-          }
-          lastError = sessionError;
-        }
-        if (!accepted) {
-          setError(recoveryFailureMessage(lastError || "Could not use that reset link."));
-          return;
-        }
-        setSessionReady(true);
-      }
-
       const { error: updateError } = await supabase.auth.updateUser({ password });
       if (updateError) throw updateError;
       window.location.href = "/trips";
@@ -262,12 +223,14 @@ export function PasswordResetPanel({
         <p className="mt-1 text-sm text-zinc-600">
           {sessionReady
             ? "Choose a new password for your account."
-            : "Open the reset email and tap the link. You can also press and hold the link, copy it, and paste it here."}
+            : checkingLink
+              ? "Checking your reset link…"
+              : "Enter your email and we will send a reset link. Open that email and tap the link to choose a new password."}
         </p>
       </div>
 
       <div className="flex flex-col gap-3">
-        {sessionReady ? null : (
+        {sessionReady || checkingLink ? null : (
           <>
             <label className="flex flex-col gap-1">
               <span className="text-sm font-medium">Email</span>
@@ -290,63 +253,66 @@ export function PasswordResetPanel({
           </>
         )}
 
-        <form className="flex flex-col gap-3" onSubmit={savePassword}>
-          {sessionReady ? null : (
+        {sessionReady ? (
+          <form className="flex flex-col gap-3" onSubmit={savePassword}>
             <label className="flex flex-col gap-1">
-              <span className="text-sm font-medium">Reset link from the email</span>
-              <textarea
-                className="min-h-24 rounded-xl border border-zinc-200 px-3 py-2 outline-none focus:border-zinc-400"
-                value={link}
-                onChange={(event) => setLink(event.target.value)}
-                placeholder="Paste the link here"
-                autoComplete="off"
+              <span className="text-sm font-medium">New password</span>
+              <input
+                className="h-11 rounded-xl border border-zinc-200 px-3 outline-none focus:border-zinc-400"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                type="password"
+                autoComplete="new-password"
+                minLength={8}
+                required
               />
             </label>
-          )}
-          <label className="flex flex-col gap-1">
-            <span className="text-sm font-medium">New password</span>
-            <input
-              className="h-11 rounded-xl border border-zinc-200 px-3 outline-none focus:border-zinc-400"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              type="password"
-              autoComplete="new-password"
-              minLength={8}
-              required
-            />
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-sm font-medium">Confirm password</span>
-            <input
-              className="h-11 rounded-xl border border-zinc-200 px-3 outline-none focus:border-zinc-400"
-              value={confirm}
-              onChange={(event) => setConfirm(event.target.value)}
-              type="password"
-              autoComplete="new-password"
-              minLength={8}
-              required
-            />
-          </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-sm font-medium">Confirm password</span>
+              <input
+                className="h-11 rounded-xl border border-zinc-200 px-3 outline-none focus:border-zinc-400"
+                value={confirm}
+                onChange={(event) => setConfirm(event.target.value)}
+                type="password"
+                autoComplete="new-password"
+                minLength={8}
+                required
+              />
+            </label>
 
-          {error ? (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
-              {error}
-            </div>
-          ) : null}
-          {notice ? (
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">
-              {notice}
-            </div>
-          ) : null}
+            {error ? (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
+                {error}
+              </div>
+            ) : null}
+            {notice ? (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">
+                {notice}
+              </div>
+            ) : null}
 
-          <button
-            className="h-11 rounded-xl bg-zinc-900 px-4 font-medium text-white hover:bg-zinc-800 disabled:opacity-60"
-            disabled={busy}
-            type="submit"
-          >
-            Save new password
-          </button>
-        </form>
+            <button
+              className="h-11 rounded-xl bg-zinc-900 px-4 font-medium text-white hover:bg-zinc-800 disabled:opacity-60"
+              disabled={busy}
+              type="submit"
+            >
+              Save new password
+            </button>
+          </form>
+        ) : (
+          <>
+            {error ? (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
+                {error}
+              </div>
+            ) : null}
+            {notice ? (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">
+                {notice}
+              </div>
+            ) : null}
+          </>
+        )}
 
         {onCancel ? (
           <button
